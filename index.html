@@ -5880,6 +5880,7 @@ function saveObservation() {
  observerInitials: document.getElementById('o-observer').value,
  notes: document.getElementById('o-notes').value,
  approved: state.role === 'pi',   // PI observations are approved automatically
+ sessionID: sessionState.active ? sessionState.id : '',
  clientId: newClientId()   // lets the server recognise a retry
  };
 
