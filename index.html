@@ -5728,6 +5728,62 @@ function endSession() {
 // ── Edit Bird ──────────────────────────────────────────────
 
 
+
+function calculateProfileHomeRange_(observations, cutoff) {
+  var points = observations.map(function(o) {
+    var lat = Number(o.GPS_Lat), lng = Number(o.GPS_Lng), d = new Date(o.DateTime);
+    if (!isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 ||
+        !o.GPS_Lat || !o.GPS_Lng || isNaN(d) || d < cutoff) return null;
+    return { lat:lat, lng:lng, date:d };
+  }).filter(Boolean);
+  if (points.length < 3) return { area:null, used:points.length, excluded:0, total:points.length, reason:'At least three valid GPS locations in the last six months are needed.' };
+
+  function median(a) {
+    var b = a.slice().sort(function(x,y){return x-y;});
+    var m = Math.floor(b.length/2);
+    return b.length % 2 ? b[m] : (b[m-1]+b[m])/2;
+  }
+  var lat0 = median(points.map(function(p){return p.lat;}));
+  var lng0 = median(points.map(function(p){return p.lng;}));
+  var R = 6371000, cosLat = Math.cos(lat0 * Math.PI / 180);
+  points.forEach(function(p) {
+    var dx = (p.lng-lng0) * Math.PI/180 * R * cosLat;
+    var dy = (p.lat-lat0) * Math.PI/180 * R;
+    p.x = dx; p.y = dy; p.distance = Math.sqrt(dx*dx+dy*dy);
+  });
+
+  // Robust radial outlier screen: only flag isolated fixes beyond the
+  // median distance by more than 3 scaled MADs (with a 100 m noise floor).
+  var excluded = 0;
+  if (points.length >= 5) {
+    var distances = points.map(function(p){return p.distance;});
+    var centre = median(distances);
+    var mad = median(distances.map(function(v){return Math.abs(v-centre);}));
+    var limit = centre + Math.max(100, 3 * 1.4826 * mad);
+    var kept = points.filter(function(p){return p.distance <= limit;});
+    excluded = points.length - kept.length;
+    if (kept.length >= 3) points = kept;
+    else excluded = 0;
+  }
+
+  // Monotonic-chain convex hull.
+  var unique = {};
+  points.forEach(function(p){ unique[p.x.toFixed(3)+','+p.y.toFixed(3)] = {x:p.x,y:p.y}; });
+  var xy = Object.keys(unique).map(function(k){return unique[k];})
+    .sort(function(a,b){return a.x===b.x ? a.y-b.y : a.x-b.x;});
+  if (xy.length < 3) return { area:null, used:points.length, excluded:excluded, total:points.length+excluded, reason:'At least three distinct GPS locations are needed.' };
+  function cross(o,a,b){return (a.x-o.x)*(b.y-o.y)-(a.y-o.y)*(b.x-o.x);}
+  var lower=[], upper=[];
+  xy.forEach(function(p){while(lower.length>=2 && cross(lower[lower.length-2],lower[lower.length-1],p)<=0) lower.pop(); lower.push(p);});
+  for (var i=xy.length-1;i>=0;i--){var p=xy[i]; while(upper.length>=2 && cross(upper[upper.length-2],upper[upper.length-1],p)<=0) upper.pop(); upper.push(p);}
+  lower.pop(); upper.pop();
+  var hull=lower.concat(upper);
+  if (hull.length < 3) return { area:null, used:points.length, excluded:excluded, total:points.length+excluded, reason:'The GPS locations do not enclose a measurable area.' };
+  var twice=0;
+  for (var j=0;j<hull.length;j++){var a=hull[j],b=hull[(j+1)%hull.length]; twice += a.x*b.y-b.x*a.y;}
+  return { area:Math.abs(twice)/2/1000000, used:points.length, excluded:excluded, total:points.length+excluded, reason:'' };
+}
+
 function openBirdProfile(bandNumber) {
   var bird = state.birds.find(function(b) { return String(b.BandNumber) === String(bandNumber); });
   if (!bird) { toast('Bird not found in local data.', true); return; }
@@ -5786,6 +5842,65 @@ function openBirdProfile(bandNumber) {
     + field('Locations', locations.length)
     + field('Last seen', seen ? seen.text : 'Never observed')
     + '</div>';
+
+  // Seasonal activity: all recorded individual observations, grouped by calendar month.
+  var monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var monthCounts = new Array(12).fill(0);
+  observations.forEach(function(o) {
+    var d = new Date(o.DateTime);
+    if (!isNaN(d)) monthCounts[d.getMonth()]++;
+  });
+  var maxMonth = Math.max.apply(null, monthCounts.concat([1]));
+  content += '<h3 style="font-family:var(--font-display);color:var(--canopy);font-size:1rem;letter-spacing:.08em;text-transform:uppercase;margin:18px 0 8px;">Seasonal activity</h3>';
+  content += '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 12px;">';
+  monthCounts.forEach(function(count, i) {
+    content += '<div style="min-width:0;"><div style="display:flex;justify-content:space-between;font-size:.78rem;color:#555;"><span>' + monthNames[i] + '</span><strong>' + count + '</strong></div>'
+      + '<div style="height:7px;background:#e9e8e1;border-radius:5px;overflow:hidden;margin-top:3px;"><div style="height:100%;width:' + (count/maxMonth*100) + '%;background:var(--canopy);border-radius:5px;"></div></div></div>';
+  });
+  content += '</div><div style="font-size:.72rem;color:#888;margin-top:5px;">Sightings by month across all recorded years.</div>';
+
+  // Location history, ranked by number of individual observations.
+  var locationStats = {};
+  observations.forEach(function(o) {
+    var name = String(o.Location || '').trim();
+    if (!name) return;
+    if (!locationStats[name]) locationStats[name] = {count:0,last:null};
+    locationStats[name].count++;
+    var d = new Date(o.DateTime);
+    if (!isNaN(d) && (!locationStats[name].last || d > locationStats[name].last)) locationStats[name].last = d;
+  });
+  var locationNames = Object.keys(locationStats).sort(function(a,b) {
+    return locationStats[b].count-locationStats[a].count || a.localeCompare(b);
+  });
+  content += '<h3 style="font-family:var(--font-display);color:var(--canopy);font-size:1rem;letter-spacing:.08em;text-transform:uppercase;margin:18px 0 8px;">Location history</h3>';
+  if (!locationNames.length) {
+    content += '<p style="color:#888;font-size:.84rem;">No named locations recorded.</p>';
+  } else {
+    content += '<div style="display:flex;flex-direction:column;gap:6px;">';
+    locationNames.forEach(function(name) {
+      var st=locationStats[name];
+      content += '<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;background:#fff;border:1px solid #e1dbd0;border-radius:6px;padding:8px 10px;">'
+        + '<div style="min-width:0;font-size:.86rem;color:var(--forest);font-weight:600;">' + escapeHTML(name) + '</div>'
+        + '<div style="flex-shrink:0;text-align:right;font-size:.75rem;color:#777;">' + st.count + ' sighting' + (st.count===1?'':'s') + '<br>' + (st.last ? escapeHTML(st.last.toLocaleDateString()) : 'Date unknown') + '</div></div>';
+    });
+    content += '</div>';
+  }
+
+  // Six-month home range from every valid individual-observation GPS fix.
+  var sixMonthCutoff = new Date();
+  sixMonthCutoff.setMonth(sixMonthCutoff.getMonth()-6);
+  var homeRange = calculateProfileHomeRange_(observations, sixMonthCutoff);
+  content += '<section style="margin-top:18px;padding:13px;background:#f3f6f0;border:1px solid #d8e2d2;border-radius:8px;">'
+    + '<h3 style="font-family:var(--font-display);color:var(--canopy);font-size:1rem;letter-spacing:.08em;text-transform:uppercase;margin:0 0 7px;">Estimated home range · last six months</h3>';
+  if (homeRange.area === null) {
+    content += '<div style="font-size:.85rem;color:#666;">' + escapeHTML(homeRange.reason) + '</div>';
+  } else {
+    content += '<div style="font-size:1.45rem;font-weight:700;color:var(--forest);">' + (homeRange.area < 1 ? (homeRange.area*100).toFixed(2)+' hectares' : homeRange.area.toFixed(3)+' km²') + '</div>'
+      + '<div style="font-size:.76rem;color:#666;margin-top:5px;">' + homeRange.used + ' GPS locations used';
+    if (homeRange.excluded) content += ' · ' + homeRange.excluded + ' possible outlier' + (homeRange.excluded===1?'':'s') + ' excluded';
+    content += '</div><div style="font-size:.72rem;color:#888;margin-top:5px;">Minimum convex polygon (MCP). Outliers are screened using a robust distance-from-median rule; this is an estimate, not a territory boundary.</div>';
+  }
+  content += '</section>';
 
   content += '<section id="bp-association" style="margin-top:18px;padding:13px;background:#f3f6f0;border:1px solid #d8e2d2;border-radius:8px;">'
     + '<h3 style="font-family:var(--font-display);color:var(--canopy);font-size:1rem;letter-spacing:.08em;text-transform:uppercase;margin:0 0 6px;">Strongest association</h3>'
