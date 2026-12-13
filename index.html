@@ -1790,9 +1790,8 @@ body.class-mode .hide-in-class { display: none !important; }
  <button class="map-action-btn" onclick="openModal('add-obs')">
  Add Observation
  </button>
- <button class="map-action-btn" onclick="findMe()">
- Find Me
- </button>
+ <button class="map-action-btn" id="btn-walk-tracking" onclick="startWalkTracking()" aria-pressed="false">Start Walk Tracking</button>
+ <button class="map-action-btn" onclick="findMe()">Find Me</button>
  <button class="map-action-btn compact" id="btn-tiles" onclick="switchTileLayer()">Satellite</button>
  <button class="map-action-btn compact hide-in-class" id="btn-marker-style" onclick="toggleMarkerStyle()" title="Show sightings as dots or as bird icons">Dots</button>
  </div>
@@ -2952,7 +2951,11 @@ const state = {
  bandingRecs: [],
  markerStyle: 'icons',   // 'icons' (bird icons) | 'dots'
  includePendingInRanges: false,   // unapproved sightings stay out of home ranges unless the PI opts in
- classMode: false                 // simplified view for a class of students
+ classMode: false,                // simplified view for a class of students
+ gpsWatchId: null,
+ gpsAccuracyCircle: null,
+ gpsFirstFix: false,
+ gpsManualOverrideByForm: {}
 };
 
 // ── Role management ────────────────────────────────────────────
@@ -3545,6 +3548,79 @@ function switchTileLayer() {
 // ── Location ───────────────────────────────────────────────────
 const GPS_OPTIONS = { enableHighAccuracy: true, timeout: 20000, maximumAge: 10000 };
 
+function updateWalkTrackingButton() {
+ var btn = document.getElementById('btn-walk-tracking');
+ if (!btn) return;
+ var active = state.gpsWatchId !== null;
+ btn.textContent = active ? 'Stop Walk Tracking' : 'Start Walk Tracking';
+ btn.style.background = active ? 'var(--amber)' : '';
+ btn.style.borderColor = active ? 'var(--amber)' : '';
+ btn.style.color = active ? '#fff' : '';
+ btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+}
+
+function startWalkTracking() {
+ if (!navigator.geolocation) { toast('Geolocation is not supported by this browser.', true); return; }
+ if (state.gpsWatchId !== null) { stopWalkTracking(); return; }
+ state.gpsFirstFix = true;
+ toast('Starting walk tracking…');
+ state.gpsWatchId = navigator.geolocation.watchPosition(function(pos) {
+   var lat = pos.coords.latitude, lng = pos.coords.longitude, accuracy = pos.coords.accuracy;
+   if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+     gpsStatus('o', 'GPS returned invalid coordinates. Tracking will continue.', 'error'); return;
+   }
+   state.userCoords = { lat: lat, lng: lng, accuracy: Number.isFinite(accuracy) ? accuracy : null };
+   if (!state.userMarker) {
+     state.userMarker = L.circleMarker([lat, lng], {
+       radius: 9, fillColor: '#4a90c4', color: '#fff', weight: 2, fillOpacity: 0.95
+     }).addTo(map);
+   } else state.userMarker.setLatLng([lat, lng]);
+   var accuracyText = Number.isFinite(accuracy) ? '±' + Math.round(accuracy) + ' m' : 'unknown';
+   state.userMarker.bindPopup('<b>Your current location</b><br>Accuracy: ' + accuracyText);
+   if (Number.isFinite(accuracy) && accuracy > 0) {
+     if (!state.gpsAccuracyCircle) {
+       state.gpsAccuracyCircle = L.circle([lat, lng], { radius: accuracy, color: '#4a90c4', weight: 1, fillColor: '#4a90c4', fillOpacity: 0.08 }).addTo(map);
+     } else {
+       state.gpsAccuracyCircle.setLatLng([lat, lng]);
+       state.gpsAccuracyCircle.setRadius(accuracy);
+     }
+   }
+   if (state.gpsFirstFix) {
+     map.setView([lat, lng], Math.max(map.getZoom(), 17));
+     state.gpsFirstFix = false;
+     toast('Walk tracking started — accuracy ' + accuracyText);
+   }
+   if (!state.gpsManualOverrideByForm || !state.gpsManualOverrideByForm.o) {
+     var obsModal = document.getElementById('modal-add-obs');
+     if (obsModal && !obsModal.classList.contains('hidden')) {
+       document.getElementById('o-lat').value = lat.toFixed(6);
+       document.getElementById('o-lng').value = lng.toFixed(6);
+       if (!state.gpsAccuracyByForm) state.gpsAccuracyByForm = {};
+       state.gpsAccuracyByForm.o = Number.isFinite(accuracy) ? accuracy : null;
+       gpsStatus('o', 'Walk tracking — current location updated; accuracy ' + accuracyText + '.',
+         Number.isFinite(accuracy) && accuracy > 50 ? 'warn' : 'info');
+     }
+   }
+ }, function(err) {
+   var message = gpsErrorMessage(err);
+   gpsStatus('o', message + ' Walk tracking is still on; you can stop and retry.', 'error');
+   if (err && err.code === 1) {
+     stopWalkTracking(false);
+     toast(message, true);
+   }
+ }, { enableHighAccuracy: true, timeout: 30000, maximumAge: 2000 });
+ updateWalkTrackingButton();
+}
+
+function stopWalkTracking(showMessage) {
+ if (state.gpsWatchId !== null) navigator.geolocation.clearWatch(state.gpsWatchId);
+ state.gpsWatchId = null;
+ state.gpsFirstFix = false;
+ updateWalkTrackingButton();
+ if (document.getElementById('o-gps-status')) gpsStatus('o', 'Walk tracking stopped. The last location is retained.', 'info');
+ if (showMessage !== false) toast('Walk tracking stopped.');
+}
+
 function gpsStatus(prefix, message, kind) {
  var el = document.getElementById(prefix + '-gps-status');
  if (!el) return;
@@ -3562,7 +3638,9 @@ function gpsErrorMessage(err) {
 
 function gpsManualChanged(prefix) {
  if (!state.gpsAccuracyByForm) state.gpsAccuracyByForm = {};
+ if (!state.gpsManualOverrideByForm) state.gpsManualOverrideByForm = {};
  state.gpsAccuracyByForm[prefix] = null;
+ state.gpsManualOverrideByForm[prefix] = true;
  gpsStatus(prefix, 'Manual coordinates — GPS accuracy is not measured.', 'info');
 }
 
@@ -3661,6 +3739,8 @@ function startMapPick(prefix) {
 function finishMapPick(lat, lng) {
  const prefix = state.mapPickTarget;
  if (!prefix) return;
+ if (!state.gpsManualOverrideByForm) state.gpsManualOverrideByForm = {};
+ state.gpsManualOverrideByForm[prefix] = true;
 
  // Fill in the coordinates from a manual map selection.
  document.getElementById(prefix + "-lat").value = lat.toFixed(6);
@@ -4511,6 +4591,8 @@ function renderRankView(result) {
 // ── Modals ─────────────────────────────────────────────────────
 function openModal(which) {
  if (which === 'add-obs') {
+ if (!state.gpsManualOverrideByForm) state.gpsManualOverrideByForm = {};
+ state.gpsManualOverrideByForm.o = false;
  // Pre-fill datetime
  const now = new Date();
  now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
@@ -4519,6 +4601,11 @@ function openModal(which) {
  if (state.userCoords) {
  document.getElementById('o-lat').value = state.userCoords.lat.toFixed(6);
  document.getElementById('o-lng').value = state.userCoords.lng.toFixed(6);
+ if (!state.gpsAccuracyByForm) state.gpsAccuracyByForm = {};
+ state.gpsAccuracyByForm.o = Number.isFinite(state.userCoords.accuracy) ? state.userCoords.accuracy : null;
+ gpsStatus('o', state.gpsWatchId !== null
+   ? 'Walk tracking is active — latest location and accuracy will update automatically.'
+   : 'Using the most recently acquired GPS location.', 'info');
  }
  // Reset won-over row
  document.getElementById('won-over-row').style.display = 'none';
