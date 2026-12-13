@@ -2273,13 +2273,14 @@ body.class-mode .hide-in-class { display: none !important; }
  <div class="form-group full-width">
  <label>Capture GPS Coordinates</label>
  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
- <input type="number" id="b-lat" placeholder="Latitude" step="0.000001" style="flex:1;min-width:110px;">
- <input type="number" id="b-lng" placeholder="Longitude" step="0.000001" style="flex:1;min-width:110px;">
+ <input type="number" id="b-lat" oninput="gpsManualChanged('b')" placeholder="Latitude" step="0.000001" style="flex:1;min-width:110px;">
+ <input type="number" id="b-lng" oninput="gpsManualChanged('b')" placeholder="Longitude" step="0.000001" style="flex:1;min-width:110px;">
  </div>
  <div style="display:flex;gap:8px;margin-top:7px;">
  <button type="button" class="btn-save" style="flex:1;padding:8px 10px;font-size:0.8rem;" onclick="useMyLocationFor('b')">My Location</button>
  <button type="button" class="btn-save" style="flex:1;padding:8px 10px;font-size:0.8rem;background:var(--amber);border-color:var(--amber);" onclick="startMapPick('b')">Pick on Map</button>
  </div>
+ <div id="b-gps-status" role="status" aria-live="polite" style="font-size:0.78rem;margin-top:6px;color:var(--graphite);">GPS not captured. You can enter coordinates or pick on the map.</div>
  </div>
 
  <div class="form-group full-width">
@@ -2384,13 +2385,14 @@ body.class-mode .hide-in-class { display: none !important; }
  <div class="form-group full-width">
  <label>GPS Coordinates</label>
  <div class="hide-in-class" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
- <input type="number" id="o-lat" oninput="populateObsBirdSelects()" placeholder="Latitude" step="0.000001" style="flex:1;min-width:110px;">
- <input type="number" id="o-lng" oninput="populateObsBirdSelects()" placeholder="Longitude" step="0.000001" style="flex:1;min-width:110px;">
+ <input type="number" id="o-lat" oninput="gpsManualChanged('o');populateObsBirdSelects()" placeholder="Latitude" step="0.000001" style="flex:1;min-width:110px;">
+ <input type="number" id="o-lng" oninput="gpsManualChanged('o');populateObsBirdSelects()" placeholder="Longitude" step="0.000001" style="flex:1;min-width:110px;">
  </div>
  <div style="display:flex;gap:8px;margin-top:7px;">
  <button type="button" class="btn-save" style="flex:1;padding:8px 10px;font-size:0.8rem;" onclick="useMyLocationFor('o')">My Location</button>
  <button type="button" class="btn-save" style="flex:1;padding:8px 10px;font-size:0.8rem;background:var(--amber);border-color:var(--amber);" onclick="startMapPick('o')">Pick on Map</button>
  </div>
+ <div id="o-gps-status" role="status" aria-live="polite" style="font-size:0.78rem;margin-top:6px;color:var(--graphite);">GPS not captured. You can enter coordinates or pick on the map.</div>
  </div>
 
  <div class="form-group full-width">
@@ -3541,34 +3543,92 @@ function switchTileLayer() {
 }
 
 // ── Location ───────────────────────────────────────────────────
+const GPS_OPTIONS = { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 };
+
+function gpsStatus(prefix, message, kind) {
+ var el = document.getElementById(prefix + '-gps-status');
+ if (!el) return;
+ el.textContent = message;
+ el.style.color = kind === 'error' ? '#a11' : kind === 'warn' ? '#9a5b00' : '#2d5a27';
+ el.style.fontWeight = '600';
+}
+
+function gpsErrorMessage(err) {
+ if (err && err.code === 1) return 'Location permission denied. Allow location access in browser settings.';
+ if (err && err.code === 2) return 'Position unavailable. Move to a clearer area and try again.';
+ if (err && err.code === 3) return 'GPS timed out after 20 seconds. Try again or pick on the map.';
+ return 'GPS failed. Try again or pick on the map.';
+}
+
+function gpsManualChanged(prefix) {
+ if (!state.gpsAccuracyByForm) state.gpsAccuracyByForm = {};
+ state.gpsAccuracyByForm[prefix] = null;
+ gpsStatus(prefix, 'Manual coordinates — GPS accuracy is not measured.', 'info');
+}
+
+function validateGPSInputs(prefix) {
+ var latText = document.getElementById(prefix + '-lat').value.trim();
+ var lngText = document.getElementById(prefix + '-lng').value.trim();
+ if (!latText && !lngText) return { ok: true, lat: null, lng: null };
+ if (!latText || !lngText) { toast('Enter both latitude and longitude, or clear both fields.', true); return { ok: false }; }
+ var lat = Number(latText), lng = Number(lngText);
+ if (!Number.isFinite(lat) || lat < -90 || lat > 90) { toast('Latitude must be between -90 and 90.', true); return { ok: false }; }
+ if (!Number.isFinite(lng) || lng < -180 || lng > 180) { toast('Longitude must be between -180 and 180.', true); return { ok: false }; }
+ var accuracy = state.gpsAccuracyByForm && state.gpsAccuracyByForm[prefix];
+ if (Number.isFinite(accuracy) && accuracy > 100 &&
+     !confirm('This GPS fix has low accuracy (±' + Math.round(accuracy) + ' m). Save it anyway?')) return { ok: false };
+ return { ok: true, lat: lat, lng: lng };
+}
+
 function findMe() {
- if (!navigator.geolocation) { toast('Geolocation not supported.', true); return; }
- navigator.geolocation.getCurrentPosition(pos => {
- const { latitude: lat, longitude: lng } = pos.coords;
- state.userCoords = { lat, lng };
-
- if (state.userMarker) map.removeLayer(state.userMarker);
- state.userMarker = L.circleMarker([lat, lng], {
- radius: 9,
- fillColor: '#4a90c4',
- color: '#fff',
- weight: 2,
- fillOpacity: 0.95
- }).addTo(map).bindPopup('<b>You are here</b>');
-
- map.setView([lat, lng], 17);
- }, () => toast('Could not get your location.', true));
+ if (!navigator.geolocation) { toast('Geolocation is not supported by this browser.', true); return; }
+ toast('Searching for a high-accuracy GPS fix…');
+ navigator.geolocation.getCurrentPosition(function(pos) {
+   var lat = pos.coords.latitude, lng = pos.coords.longitude, accuracy = pos.coords.accuracy;
+   if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+     toast('GPS returned invalid coordinates.', true); return;
+   }
+   state.userCoords = { lat: lat, lng: lng, accuracy: accuracy };
+   if (state.userMarker) map.removeLayer(state.userMarker);
+   state.userMarker = L.circleMarker([lat, lng], {
+     radius: 9, fillColor: '#4a90c4', color: '#fff', weight: 2, fillOpacity: 0.95
+   }).addTo(map).bindPopup('<b>You are here</b><br>Accuracy: ±' +
+     (Number.isFinite(accuracy) ? Math.round(accuracy) + ' m' : 'unknown'));
+   map.setView([lat, lng], 17);
+   toast('GPS acquired — accuracy ±' + (Number.isFinite(accuracy) ? Math.round(accuracy) + ' m' : 'unknown'));
+ }, function(err) { toast(gpsErrorMessage(err), true); }, GPS_OPTIONS);
 }
 
 function useMyLocationFor(prefix) {
- if (!navigator.geolocation) { toast('Geolocation not supported.', true); return; }
- navigator.geolocation.getCurrentPosition(pos => {
- document.getElementById((prefix) + "-lat").value = pos.coords.latitude.toFixed(6);
- document.getElementById((prefix) + "-lng").value = pos.coords.longitude.toFixed(6);
- state.userCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
- toast('Location captured!');
- if (prefix === 'o') populateObsBirdSelects();
- }, () => toast('Could not get your location.', true));
+ if (!navigator.geolocation) {
+   gpsStatus(prefix, 'Location is not supported by this browser.', 'error');
+   toast('Geolocation is not supported by this browser.', true); return;
+ }
+ gpsStatus(prefix, 'Searching for GPS… keep the device in a clear view of the sky.', 'info');
+ navigator.geolocation.getCurrentPosition(function(pos) {
+   var lat = pos.coords.latitude, lng = pos.coords.longitude, accuracy = pos.coords.accuracy;
+   if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+     gpsStatus(prefix, 'GPS returned invalid coordinates. Retry or pick on the map.', 'error');
+     toast('GPS returned invalid coordinates.', true); return;
+   }
+   document.getElementById(prefix + '-lat').value = lat.toFixed(6);
+   document.getElementById(prefix + '-lng').value = lng.toFixed(6);
+   if (!state.gpsAccuracyByForm) state.gpsAccuracyByForm = {};
+   state.gpsAccuracyByForm[prefix] = Number.isFinite(accuracy) ? accuracy : null;
+   state.userCoords = { lat: lat, lng: lng, accuracy: accuracy };
+   var accuracyText = Number.isFinite(accuracy) ? '±' + Math.round(accuracy) + ' m' : 'unknown';
+   var quality = !Number.isFinite(accuracy) ? 'Accuracy unavailable.' :
+     accuracy <= 10 ? 'Excellent fix.' : accuracy <= 25 ? 'Good fix.' :
+     accuracy <= 50 ? 'Moderate accuracy.' : 'Poor accuracy — wait for a better fix or adjust manually.';
+   gpsStatus(prefix, 'GPS acquired — accuracy ' + accuracyText + '. ' + quality,
+     Number.isFinite(accuracy) && accuracy > 50 ? 'warn' : 'info');
+   toast('Location captured — accuracy ' + accuracyText);
+   if (prefix === 'o') populateObsBirdSelects();
+ }, function(err) {
+   var message = gpsErrorMessage(err);
+   gpsStatus(prefix, message, 'error');
+   toast(message, true);
+ }, GPS_OPTIONS);
 }
 
 // Keep old name for compatibility with Find Me button
@@ -3602,9 +3662,12 @@ function finishMapPick(lat, lng) {
  const prefix = state.mapPickTarget;
  if (!prefix) return;
 
- // Fill in the coords
- document.getElementById((prefix) + "-lat").value = lat.toFixed(6);
- document.getElementById((prefix) + "-lng").value = lng.toFixed(6);
+ // Fill in the coordinates from a manual map selection.
+ document.getElementById(prefix + "-lat").value = lat.toFixed(6);
+ document.getElementById(prefix + "-lng").value = lng.toFixed(6);
+ if (!state.gpsAccuracyByForm) state.gpsAccuracyByForm = {};
+ state.gpsAccuracyByForm[prefix] = null;
+ gpsStatus(prefix, 'Map-selected coordinates — GPS accuracy is not measured.', 'info');
 
  // Drop a temporary marker
  if (state.mapPickMarker) map.removeLayer(state.mapPickMarker);
@@ -5807,6 +5870,9 @@ function saveBird() {
  if (!bandNumber || !date) { toast('Band number and date are required.', true); return; }
  if (!location) { toast('Please select a capture location.', true); return; }
 
+ const gps = validateGPSInputs('b');
+ if (!gps.ok) return;
+
  const colours = ['b-c1','b-c2','b-c3','b-c4'].map(id => document.getElementById(id).value).filter(Boolean);
  const colourCombo = colours.join('/');
 
@@ -5822,8 +5888,8 @@ function saveBird() {
  location:      location || '',
  banderInitials:document.getElementById('b-bander').value,
  conditionCode: document.getElementById('b-condition').value,
- gpsLat: parseFloat(document.getElementById('b-lat').value) || null,
- gpsLng: parseFloat(document.getElementById('b-lng').value) || null,
+ gpsLat: gps.lat,
+ gpsLng: gps.lng,
  notes: document.getElementById('b-notes').value
  };
 
@@ -5864,14 +5930,16 @@ function saveObservation() {
  if (!bandID || !location || !dateTime) {
  toast('Band ID, location, and date/time are required.', true); return;
  }
+ const gps = validateGPSInputs('o');
+ if (!gps.ok) return;
 
  const obs = {
  dateTime,
  bandID,
  colourCombo: document.getElementById('o-partial-combo').value,
  location,
- gpsLat: parseFloat(document.getElementById('o-lat').value) || null,
- gpsLng: parseFloat(document.getElementById('o-lng').value) || null,
+ gpsLat: gps.lat,
+ gpsLng: gps.lng,
  behaviour: document.getElementById('o-behaviour').value,
  wonInteraction: document.getElementById('o-won').value,
  wonOver: document.getElementById('o-won').value === 'Yes'
