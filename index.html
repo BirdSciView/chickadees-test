@@ -15,7 +15,10 @@
 
 <!-- Leaflet -->
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/MarkerCluster.css"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/MarkerCluster.Default.css"/>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/leaflet.markercluster.js"></script>
 
 <!-- Google Fonts: Oswald (Futura Condensed stand-in) + Jost (Futura body stand-in) -->
 <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@300;400;500;600;700&family=Jost:ital,wght@0,300;0,400;0,500;0,600;0,700;1,300;1,400&display=swap" rel="stylesheet">
@@ -2946,6 +2949,7 @@ const state = {
  userMarker: null,
  userCoords: null,
  markers: [],
+ markerClusterGroup: null,
  currentView: 'map',
  sidebarTab: 'filters',
  tileLayer: null,
@@ -3539,6 +3543,16 @@ function initMap() {
  'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
  { attribution: '© OpenStreetMap contributors', maxZoom: 22, maxNativeZoom: 19 }
  ).addTo(map);
+
+ // Group nearby observations; overlapping markers can be expanded ("spiderfied").
+ state.markerClusterGroup = L.markerClusterGroup({
+   maxClusterRadius: 50,
+   spiderfyOnMaxZoom: true,
+   spiderfyDistanceMultiplier: 1.5,
+   showCoverageOnHover: false,
+   zoomToBoundsOnClick: true,
+   animate: true
+ }).addTo(map);
 }
 
 function switchTileLayer() {
@@ -3825,7 +3839,7 @@ function updateBirdTally(shown, total) {
 }
 
 function clearMarkers() {
- state.markers.forEach(m => map.removeLayer(m));
+ if (state.markerClusterGroup) state.markerClusterGroup.clearLayers();
  state.markers = [];
 }
 
@@ -3834,70 +3848,87 @@ function renderMarkers(obs) {
  // Never plot implicit (synthesised loser) observations as map dots
  const visible = obs.filter(function(o) { return !o.isImplicit; });
  visible.forEach((o, idx) => {
- if (!o.GPS_Lat || !o.GPS_Lng) return;
+ if (o.GPS_Lat == null || o.GPS_Lng == null || o.GPS_Lat === '' || o.GPS_Lng === '') return;
+ var lat = Number(o.GPS_Lat), lng = Number(o.GPS_Lng);
+ if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) return;
+
  var marker;
  if (o.isBanding) {
- // Banding site: red dot
- marker = L.circleMarker([o.GPS_Lat, o.GPS_Lng], {
- radius: 6, fillColor: '#c0392b', color: '#fff', weight: 1.5, fillOpacity: 0.95
- }).addTo(map);
+   // Banding site: red dot, represented as a Marker so it can be clustered.
+   var bandingIcon = L.divIcon({
+     html: '<span style="display:block;width:14px;height:14px;border-radius:50%;background:#c0392b;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.45);"></span>',
+     className: 'obs-dot-icon',
+     iconSize: [14, 14],
+     iconAnchor: [7, 7]
+   });
+   marker = L.marker([lat, lng], { icon: bandingIcon });
  } else if (state.markerStyle === 'dots') {
- // Sighting as a plain dot, coloured by banded / unbanded / unknown
- marker = L.circleMarker([o.GPS_Lat, o.GPS_Lng], {
- radius: 7, fillColor: bandColour(o.BandID), color: (o.Approved === 'No' ? '#c0392b' : '#fff'), weight: (o.Approved === 'No' ? 3 : 1.5), fillOpacity: 0.9
- }).addTo(map);
+   // Sighting as a plain coloured dot.
+   var dotColour = safeHexColour(bandColour(o.BandID), '#4a8c3f');
+   var dotBorder = o.Approved === 'No' ? '#c0392b' : '#ffffff';
+   var dotWeight = o.Approved === 'No' ? 3 : 1.5;
+   var dotIcon = L.divIcon({
+     html: '<span style="display:block;width:16px;height:16px;border-radius:50%;background:' + dotColour
+       + ';border:' + dotWeight + 'px solid ' + dotBorder
+       + ';box-shadow:0 1px 4px rgba(0,0,0,.35);"></span>',
+     className: 'obs-dot-icon',
+     iconSize: [16, 16],
+     iconAnchor: [8, 8]
+   });
+   marker = L.marker([lat, lng], { icon: dotIcon });
  } else {
- // Sighting: chickadee icon wearing this bird's actual band combination
- var markerBird = state.birds.find(function(b) { return b.BandNumber === o.BandID; });
- var markerCombo = markerBird ? parseCombo(markerBird.ColourCombo) : ['', '', '', ''];
- var iconW = 72;
- var iconH = Math.round(iconW * CHICK_VB_H / 100);
- var chickIcon = L.divIcon({
- html: chickadeeSVG(markerCombo, iconW),
- className: 'chick-marker' + (o.Approved === 'No' ? ' pending' : ''),
- iconSize: [iconW, iconH],
- iconAnchor: [Math.round(iconW * 0.66), iconH - 1],
- popupAnchor: [0, -iconH]
- });
- marker = L.marker([o.GPS_Lat, o.GPS_Lng], { icon: chickIcon }).addTo(map);
+   // Sighting: chickadee icon wearing this bird's actual band combination.
+   var markerBird = state.birds.find(function(b) { return b.BandNumber === o.BandID; });
+   var markerCombo = markerBird ? parseCombo(markerBird.ColourCombo) : ['', '', '', ''];
+   var iconW = 72;
+   var iconH = Math.round(iconW * CHICK_VB_H / 100);
+   var chickIcon = L.divIcon({
+     html: chickadeeSVG(markerCombo, iconW),
+     className: 'chick-marker' + (o.Approved === 'No' ? ' pending' : ''),
+     iconSize: [iconW, iconH],
+     iconAnchor: [Math.round(iconW * 0.66), iconH - 1],
+     popupAnchor: [0, -iconH]
+   });
+   marker = L.marker([lat, lng], { icon: chickIcon });
  }
 
  // Popup content is built each time it opens, so the Edit/Del buttons
  // always reflect the current role (Observer vs PI) - never stale.
  marker.bindPopup(function() {
- var popupLabel = o.isBanding ? 'Banding: ' + escapeHTML(o.BandID || 'Unknown') : escapeHTML(o.BandID || 'Unknown');
- var popupDate = o.DateTime ? new Date(o.DateTime).toLocaleDateString() : '';
- var popupMeta = o.isBanding
- ? (popupDate ? 'Banded: ' + popupDate : '')
- + '<br>Location: ' + escapeHTML(o.Location || '-')
- + (o.ColourCombo ? '<br>Bands: ' + escapeHTML(o.ColourCombo) : '')
- : (o.DateTime ? new Date(o.DateTime).toLocaleString() : '')
- + '<br>' + escapeHTML(o.Location || '-')
- + (o.Behaviour ? '<br>' + escapeHTML(o.Behaviour) : '')
- + (o.WonInteraction ? ' - Won: ' + escapeHTML(o.WonInteraction) : '');
- var pendingTag = (!o.isBanding && o.Approved === 'No')
- ? '<div style="margin-top:5px;color:#c0392b;font-weight:600;font-size:0.8rem;">Awaiting PI approval</div>' : '';
- var popupDel = '';
- if (!o.isBanding && state.role === 'pi') {
- var gi = state.observations.indexOf(o);
- popupDel = '<div style="margin-top:7px;display:flex;gap:5px;">'
- + (o.Approved === 'No' ? '<button onclick="approveObservationAt(' + gi + ')"'
- + ' style="background:#e8f5e4;border:1.5px solid #4a8c3f;color:#1e6b2d;border-radius:4px;padding:4px 10px;font-size:0.75rem;font-weight:700;cursor:pointer;flex:1;'
- + 'font-family:var(--font-display);letter-spacing:0.05em;">Approve</button>' : '')
- + '<button onclick="openEditObsModal(' + gi + ')"'
- + ' style="background:#e8f5e4;border:1.5px solid #b0c4b0;color:#2d5a27;border-radius:4px;'
- + 'padding:4px 10px;font-size:0.75rem;font-weight:700;cursor:pointer;flex:1;'
- + 'font-family:var(--font-display);letter-spacing:0.05em;">Edit</button>'
- + '<button onclick="confirmDeleteObs(' + gi + ')"'
- + ' style="background:#fde8e8;border:1.5px solid #e0b0b0;color:#c0392b;border-radius:4px;'
- + 'padding:4px 10px;font-size:0.75rem;font-weight:700;cursor:pointer;flex:1;'
- + 'font-family:var(--font-display);letter-spacing:0.05em;">Del</button></div>';
- }
- return '<div class="popup-band">' + popupLabel + '</div>'
- + '<div class="popup-meta">' + popupMeta + '</div>' + pendingTag + popupDel;
+   var popupLabel = o.isBanding ? 'Banding: ' + escapeHTML(o.BandID || 'Unknown') : escapeHTML(o.BandID || 'Unknown');
+   var popupDate = o.DateTime ? new Date(o.DateTime).toLocaleDateString() : '';
+   var popupMeta = o.isBanding
+     ? (popupDate ? 'Banded: ' + popupDate : '')
+       + '<br>Location: ' + escapeHTML(o.Location || '-')
+       + (o.ColourCombo ? '<br>Bands: ' + escapeHTML(o.ColourCombo) : '')
+     : (o.DateTime ? new Date(o.DateTime).toLocaleString() : '')
+       + '<br>' + escapeHTML(o.Location || '-')
+       + (o.Behaviour ? '<br>' + escapeHTML(o.Behaviour) : '')
+       + (o.WonInteraction ? ' - Won: ' + escapeHTML(o.WonInteraction) : '');
+   var pendingTag = (!o.isBanding && o.Approved === 'No')
+     ? '<div style="margin-top:5px;color:#c0392b;font-weight:600;font-size:0.8rem;">Awaiting PI approval</div>' : '';
+   var popupDel = '';
+   if (!o.isBanding && state.role === 'pi') {
+     var gi = state.observations.indexOf(o);
+     popupDel = '<div style="margin-top:7px;display:flex;gap:5px;">'
+       + (o.Approved === 'No' ? '<button onclick="approveObservationAt(' + gi + ')"'
+         + ' style="background:#e8f5e4;border:1.5px solid #4a8c3f;color:#1e6b2d;border-radius:4px;padding:4px 10px;font-size:0.75rem;font-weight:700;cursor:pointer;flex:1;'
+         + 'font-family:var(--font-display);letter-spacing:0.05em;">Approve</button>' : '')
+       + '<button onclick="openEditObsModal(' + gi + ')"'
+         + ' style="background:#e8f5e4;border:1.5px solid #b0c4b0;color:#2d5a27;border-radius:4px;'
+         + 'padding:4px 10px;font-size:0.75rem;font-weight:700;cursor:pointer;flex:1;'
+         + 'font-family:var(--font-display);letter-spacing:0.05em;">Edit</button>'
+       + '<button onclick="confirmDeleteObs(' + gi + ')"'
+         + ' style="background:#fde8e8;border:1.5px solid #e0b0b0;color:#c0392b;border-radius:4px;'
+         + 'padding:4px 10px;font-size:0.75rem;font-weight:700;cursor:pointer;flex:1;'
+         + 'font-family:var(--font-display);letter-spacing:0.05em;">Del</button></div>';
+   }
+   return '<div class="popup-band">' + popupLabel + '</div>'
+     + '<div class="popup-meta">' + popupMeta + '</div>' + pendingTag + popupDel;
  });
  state.markers.push(marker);
  });
+ if (state.markerClusterGroup) state.markerClusterGroup.addLayers(state.markers);
  document.getElementById('obs-count').textContent = visible.filter(function(o) { return !o.isBanding; }).length + ' obs';
 }
 
