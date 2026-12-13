@@ -3543,7 +3543,7 @@ function switchTileLayer() {
 }
 
 // ── Location ───────────────────────────────────────────────────
-const GPS_OPTIONS = { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 };
+const GPS_OPTIONS = { enableHighAccuracy: true, timeout: 20000, maximumAge: 10000 };
 
 function gpsStatus(prefix, message, kind) {
  var el = document.getElementById(prefix + '-gps-status');
