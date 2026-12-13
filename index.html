@@ -2427,6 +2427,21 @@ body.class-mode .hide-in-class { display: none !important; }
  </div>
 </div>
 
+
+<div class="modal-overlay hidden" id="modal-bird-profile">
+ <div class="modal" style="max-width:760px;">
+  <div class="modal-header">
+   <h2 id="bp-title">Chickadee Profile</h2>
+   <button class="modal-close" onclick="closeModal('bird-profile')">X</button>
+  </div>
+  <div id="bp-content" style="padding:20px;max-height:calc(90vh - 100px);overflow-y:auto;"></div>
+  <div class="modal-footer" style="justify-content:space-between;">
+   <span id="bp-edit-wrap"></span>
+   <button class="btn-cancel" onclick="closeModal('bird-profile')">Close</button>
+  </div>
+ </div>
+</div>
+
 <div class="modal-overlay hidden" id="modal-edit-bird">
  <div class="modal" style="max-width:520px;">
   <div class="modal-header">
@@ -4093,7 +4108,7 @@ function renderBirdsList() {
  // ── Obs count colour ──
  const obsColour = '#2d5a27';
 
- return '<div class="bird-chip" id="bird-chip-' + safeID + '" onclick="focusBird(' + safeInlineArg(b.BandNumber) + ')">'
+ return '<div class="bird-chip" id="bird-chip-' + safeID + '" onclick="openBirdProfile(' + safeInlineArg(b.BandNumber) + ')">'
  + '<div style="flex-shrink:0;align-self:flex-start;margin-top:1px;" title="' + escapeHTML(b.ColourCombo || 'No bands') + '">'
  + chickadeeSVG(parseCombo(b.ColourCombo), 100) + '</div>'
  + '<div style="flex:1;min-width:0;">'
@@ -5711,6 +5726,97 @@ function endSession() {
 }
 
 // ── Edit Bird ──────────────────────────────────────────────
+
+
+function openBirdProfile(bandNumber) {
+  var bird = state.birds.find(function(b) { return String(b.BandNumber) === String(bandNumber); });
+  if (!bird) { toast('Bird not found in local data.', true); return; }
+
+  var observations = (state.observations || []).filter(function(o) {
+    return String(o.BandID) === String(bandNumber) && !o.isImplicit && !o.isBanding;
+  }).sort(function(a, b) { return new Date(b.DateTime || 0) - new Date(a.DateTime || 0); });
+  var banding = (state.bandingRecs || []).filter(function(r) {
+    return String(r.BandNumber) === String(bandNumber);
+  })[0] || {};
+  var total = observations.length;
+  var approved = observations.filter(function(o) { return String(o.Approved || '').toLowerCase() !== 'no'; }).length;
+  var wins = observations.filter(function(o) { return String(o.WonInteraction || '').toLowerCase() === 'yes'; }).length;
+  var locations = Array.from(new Set(observations.map(function(o) { return o.Location; }).filter(Boolean)));
+
+  function val(v) { return v === undefined || v === null || String(v).trim() === '' ? '—' : escapeHTML(String(v)); }
+  function date(v) {
+    if (!v) return '—';
+    var d = new Date(v);
+    return isNaN(d) ? val(v) : escapeHTML(d.toLocaleDateString(undefined, {year:'numeric',month:'short',day:'numeric'}));
+  }
+  function field(label, value) {
+    return '<div style="padding:9px 10px;background:#fff;border:1px solid #e1dbd0;border-radius:6px;">'
+      + '<div style="font-size:.68rem;color:#888;text-transform:uppercase;letter-spacing:.08em;">' + label + '</div>'
+      + '<div style="font-size:.92rem;font-weight:600;color:var(--forest);margin-top:2px;">' + val(value) + '</div></div>';
+  }
+
+  var age = estimateBirdAge(bird.Age, bird.FirstBanded);
+  var ageLabel = age ? age.label : (bird.Age || 'Unknown');
+  var seen = timeSinceLastSeen(bird);
+  var content = '<div style="display:flex;align-items:center;gap:14px;margin-bottom:18px;">'
+    + '<div style="width:76px;flex-shrink:0;">' + chickadeeSVG(parseCombo(bird.ColourCombo), 100) + '</div>'
+    + '<div style="min-width:0;"><div style="font-size:1.35rem;font-weight:700;color:var(--forest);">' + val(bird.BandNumber) + '</div>'
+    + '<div style="color:var(--graphite);font-size:.88rem;">' + val(bird.ColourCombo || 'No colour bands') + '</div>'
+    + '<div style="color:var(--canopy);font-size:.82rem;margin-top:3px;">' + val(bird.Sex || 'Sex unknown') + ' · ' + val(ageLabel) + '</div></div></div>';
+
+  content += '<h3 style="font-family:var(--font-display);color:var(--canopy);font-size:1rem;letter-spacing:.08em;text-transform:uppercase;margin:14px 0 8px;">Banding details</h3>'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px;">'
+    + field('First banded', date(bird.FirstBanded))
+    + field('Capture location', banding.Location || bird.Location)
+    + field('Age at banding', bird.Age)
+    + field('Sex', bird.Sex)
+    + field('Wing length', bird.WingLength_mm ? bird.WingLength_mm + ' mm' : '')
+    + field('Weight', bird.Weight_g ? bird.Weight_g + ' g' : '')
+    + field('Fat score', bird.FatScore)
+    + field('Capture method', bird.CaptureMethod)
+    + field('Bander', bird.BanderInitials)
+    + field('Condition', bird.ConditionCode)
+    + '</div>';
+
+  content += '<h3 style="font-family:var(--font-display);color:var(--canopy);font-size:1rem;letter-spacing:.08em;text-transform:uppercase;margin:18px 0 8px;">Sightings overview</h3>'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px;">'
+    + field('Observations', total)
+    + field('Approved', approved)
+    + field('Won interactions', wins)
+    + field('Locations', locations.length)
+    + field('Last seen', seen ? seen.text : 'Never observed')
+    + '</div>';
+
+  content += '<h3 style="font-family:var(--font-display);color:var(--canopy);font-size:1rem;letter-spacing:.08em;text-transform:uppercase;margin:18px 0 8px;">Observation history</h3>';
+  if (!observations.length) {
+    content += '<p style="color:#888;padding:10px 0;">No individual observations recorded for this bird yet.</p>';
+  } else {
+    content += '<div style="display:flex;flex-direction:column;gap:8px;">';
+    observations.forEach(function(o) {
+      var pending = String(o.Approved || '').toLowerCase() === 'no';
+      content += '<div style="background:#fff;border:1px solid #e1dbd0;border-radius:7px;padding:10px 12px;">'
+        + '<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;">'
+        + '<strong style="color:var(--forest);">' + date(o.DateTime) + '</strong>'
+        + '<span style="font-size:.72rem;color:' + (pending ? '#9a5b00' : '#2d5a27') + ';">' + (pending ? 'Pending approval' : 'Approved') + '</span></div>'
+        + '<div style="font-size:.84rem;color:#444;margin-top:4px;">' + val(o.Location) + (o.Behaviour ? ' · ' + val(o.Behaviour) : '') + '</div>'
+        + (o.WonInteraction === 'Yes' ? '<div style="font-size:.82rem;color:#2d5a27;margin-top:3px;">Won interaction' + (o.WonOver ? ' · over ' + val(o.WonOver) : '') + '</div>' : '')
+        + (o.Notes ? '<div style="font-size:.82rem;color:#666;margin-top:4px;">' + val(o.Notes) + '</div>' : '')
+        + '</div>';
+    });
+    content += '</div>';
+  }
+
+  if (bird.Notes) {
+    content += '<h3 style="font-family:var(--font-display);color:var(--canopy);font-size:1rem;letter-spacing:.08em;text-transform:uppercase;margin:18px 0 8px;">Banding notes</h3>'
+      + '<p style="background:#fff;border:1px solid #e1dbd0;border-radius:7px;padding:10px 12px;white-space:pre-wrap;">' + val(bird.Notes) + '</p>';
+  }
+
+  document.getElementById('bp-title').textContent = 'Chickadee Profile · ' + bird.BandNumber;
+  document.getElementById('bp-content').innerHTML = content;
+  document.getElementById('bp-edit-wrap').innerHTML = state.role === 'pi'
+    ? '<button class="btn-save" onclick="closeModal(\'bird-profile\');openEditBirdModal(' + safeInlineArg(bandNumber) + ')">Edit Bird Record</button>' : '';
+  document.getElementById('modal-bird-profile').classList.remove('hidden');
+}
 
 function openEditBirdModal(bandNumber) {
   if (state.role !== 'pi') { toast('PI access required.', true); return; }
