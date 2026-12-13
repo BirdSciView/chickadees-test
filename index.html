@@ -5787,6 +5787,10 @@ function openBirdProfile(bandNumber) {
     + field('Last seen', seen ? seen.text : 'Never observed')
     + '</div>';
 
+  content += '<section id="bp-association" style="margin-top:18px;padding:13px;background:#f3f6f0;border:1px solid #d8e2d2;border-radius:8px;">'
+    + '<h3 style="font-family:var(--font-display);color:var(--canopy);font-size:1rem;letter-spacing:.08em;text-transform:uppercase;margin:0 0 6px;">Strongest association</h3>'
+    + '<div id="bp-association-result" style="font-size:.86rem;color:#666;">Calculating from the association matrix…</div></section>';
+
   content += '<h3 style="font-family:var(--font-display);color:var(--canopy);font-size:1rem;letter-spacing:.08em;text-transform:uppercase;margin:18px 0 8px;">Observation history</h3>';
   if (!observations.length) {
     content += '<p style="color:#888;padding:10px 0;">No individual observations recorded for this bird yet.</p>';
@@ -5816,6 +5820,52 @@ function openBirdProfile(bandNumber) {
   document.getElementById('bp-edit-wrap').innerHTML = state.role === 'pi'
     ? '<button class="btn-save" onclick="closeModal(\'bird-profile\');openEditBirdModal(' + safeInlineArg(bandNumber) + ')">Edit Bird Record</button>' : '';
   document.getElementById('modal-bird-profile').classList.remove('hidden');
+
+  // Use the full, unfiltered association matrix so both birds' session totals
+  // contribute correctly to the SRI calculation.
+  var profileBand = String(bandNumber);
+  gsr('getAssociationMatrix', [{}], {
+    readOnly: true,
+    queued: false,
+    onSuccess: function(result) {
+      var target = document.getElementById('bp-association-result');
+      if (!target || document.getElementById('bp-title').textContent !== 'Chickadee Profile · ' + profileBand) return;
+      if (!result || !result.success || !result.matrix || !result.matrix[profileBand]) {
+        target.textContent = 'Association information is not available for this bird.';
+        return;
+      }
+      var candidates = (result.birds || []).filter(function(id) {
+        return String(id) !== profileBand && result.matrix[profileBand][id] > 0;
+      }).map(function(id) {
+        var match = state.birds.find(function(b) { return String(b.BandNumber) === String(id); });
+        return { id: String(id), score: Number(result.matrix[profileBand][id]) || 0,
+          combo: match && match.ColourCombo ? String(match.ColourCombo) : (result.combos && result.combos[id] ? String(result.combos[id]) : '') };
+      });
+      candidates.sort(function(a,b) {
+        if (b.score !== a.score) return b.score - a.score;
+        var colour = a.combo.localeCompare(b.combo, undefined, {numeric:true,sensitivity:'base'});
+        return colour || a.id.localeCompare(b.id, undefined, {numeric:true,sensitivity:'base'});
+      });
+      if (!candidates.length) {
+        target.textContent = 'No shared observation sessions with another banded bird have been recorded yet.';
+        return;
+      }
+      var best = candidates[0];
+      var n = result.counts && result.counts[profileBand] != null ? result.counts[profileBand] : null;
+      target.innerHTML = '<div style="display:flex;align-items:center;gap:10px;">'
+        + '<div style="font-size:1.05rem;font-weight:700;color:var(--forest);">' + escapeHTML(best.combo || 'No colour bands') + '</div>'
+        + '<div style="font-size:.9rem;color:var(--graphite);">' + escapeHTML(best.id) + '</div>'
+        + '<span style="margin-left:auto;font-weight:700;color:var(--forest);">SRI ' + best.score.toFixed(3) + '</span></div>'
+        + '<div style="font-size:.76rem;color:#777;margin-top:5px;">'
+        + 'Highest association score' + (n !== null ? ' · ' + n + ' sessions recorded for this bird' : '') + '.</div>';
+    },
+    onFailure: function(err) {
+      var target = document.getElementById('bp-association-result');
+      if (target && document.getElementById('bp-title').textContent === 'Chickadee Profile · ' + profileBand) {
+        target.textContent = 'Could not load association data. Please try again when online.';
+      }
+    }
+  });
 }
 
 function openEditBirdModal(bandNumber) {
