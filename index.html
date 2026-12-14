@@ -6024,25 +6024,36 @@ function openBirdProfile(bandNumber) {
 function openEditBirdModal(bandNumber) {
   if (state.role !== 'pi') { toast('PI access required.', true); return; }
 
-  // Find the bird in state.birds
-  var bird = state.birds.find(function(b) { return b.BandNumber === bandNumber; });
+  // Find the bird in state.birds and its corresponding Banding-sheet record.
+  var bird = state.birds.find(function(b) { return String(b.BandNumber) === String(bandNumber); });
   if (!bird) { toast('Bird not found in local data.', true); return; }
 
-  // Store original band for the update call
+  // The backend updates the first matching Banding row, so use that same record here.
+  var banding = (state.bandingRecs || []).find(function(r) {
+    return String(r.BandNumber) === String(bandNumber);
+  }) || {};
+
+  function editValue(key) {
+    var value = banding[key];
+    return value !== undefined && value !== null && String(value).trim() !== ''
+      ? value : (bird[key] !== undefined && bird[key] !== null ? bird[key] : '');
+  }
+
+  // Store original band for the update call.
   document.getElementById('eb-original-band').value = bandNumber;
   document.getElementById('eb-bandnum').value    = bird.BandNumber || '';
-  document.getElementById('eb-age').value        = bird.Age        || '';
-  document.getElementById('eb-sex').value        = bird.Sex        || '';
-  document.getElementById('eb-wing').value       = bird.WingLength_mm || '';
-  document.getElementById('eb-weight').value     = bird.Weight_g   || '';
-  document.getElementById('eb-fat').value        = bird.FatScore   || '';
-  document.getElementById('eb-capture').value    = bird.CaptureMethod || '';
-  document.getElementById('eb-bander').value     = bird.BanderInitials || '';
-  document.getElementById('eb-condition').value  = bird.ConditionCode || '';
-  document.getElementById('eb-notes').value      = bird.Notes      || '';
+  document.getElementById('eb-age').value        = editValue('Age');
+  document.getElementById('eb-sex').value        = editValue('Sex');
+  document.getElementById('eb-wing').value       = editValue('WingLength_mm');
+  document.getElementById('eb-weight').value     = editValue('Weight_g');
+  document.getElementById('eb-fat').value        = editValue('FatScore');
+  document.getElementById('eb-capture').value    = editValue('CaptureMethod');
+  document.getElementById('eb-bander').value     = editValue('BanderInitials');
+  document.getElementById('eb-condition').value  = editValue('ConditionCode');
+  document.getElementById('eb-notes').value      = editValue('Notes');
 
-  // Parse colour combo into the four slots
-  var parts = (bird.ColourCombo || '').split('/');
+  // Parse colour combo into the four slots.
+  var parts = (bird.ColourCombo || banding.ColourCombo || '').split('/');
   ['eb-c1','eb-c2','eb-c3','eb-c4'].forEach(function(id, i) {
     document.getElementById(id).value = parts[i] ? parts[i].trim() : '';
   });
@@ -6066,6 +6077,38 @@ function openEditBirdModal(bandNumber) {
   }
 
   document.getElementById('modal-edit-bird').classList.remove('hidden');
+}
+
+function _applyBirdRecordEdit(originalBand, updates) {
+  var newBand = updates.bandNumber || originalBand;
+
+  var bird = state.birds.find(function(b) {
+    return String(b.BandNumber) === String(originalBand);
+  });
+  if (bird) {
+    bird.BandNumber = newBand;
+    bird.ColourCombo = updates.colourCombo;
+    bird.Age = updates.age;
+    bird.Sex = updates.sex;
+  }
+
+  var banding = (state.bandingRecs || []).find(function(r) {
+    return String(r.BandNumber) === String(originalBand);
+  });
+  if (banding) {
+    banding.BandNumber = newBand;
+    banding.ColourCombo = updates.colourCombo;
+    banding.Age = updates.age;
+    banding.Sex = updates.sex;
+    banding.WingLength_mm = updates.wingLength;
+    banding.Weight_g = updates.weight;
+    banding.FatScore = updates.fatScore;
+    banding.CaptureMethod = updates.captureMethod;
+    banding.BanderInitials = updates.banderInitials;
+    banding.ConditionCode = updates.conditionCode;
+    banding.Notes = updates.notes;
+    if (updates.location) banding.Location = updates.location;
+  }
 }
 
 function saveEditBird() {
@@ -6099,14 +6142,7 @@ function saveEditBird() {
     queued: true,
     onQueued: function() {
       btn.disabled = false; btn.textContent = 'Save Changes';
-      // Update local state
-      var bird = state.birds.find(function(b) { return b.BandNumber === originalBand; });
-      if (bird) {
-        bird.BandNumber    = updates.bandNumber || originalBand;
-        bird.ColourCombo   = updates.colourCombo;
-        bird.Age           = updates.age;
-        bird.Sex           = updates.sex;
-      }
+      _applyBirdRecordEdit(originalBand, updates);
       closeModal('edit-bird');
       _applyBirdLocationEdit(originalBand, updates);
       renderBirdsList();
@@ -6115,13 +6151,7 @@ function saveEditBird() {
     onSuccess: function(res) {
       btn.disabled = false; btn.textContent = 'Save Changes';
       if (res.success) {
-        var bird = state.birds.find(function(b) { return b.BandNumber === originalBand; });
-        if (bird) {
-          bird.BandNumber    = updates.bandNumber || originalBand;
-          bird.ColourCombo   = updates.colourCombo;
-          bird.Age           = updates.age;
-          bird.Sex           = updates.sex;
-        }
+        _applyBirdRecordEdit(originalBand, updates);
         closeModal('edit-bird');
       _applyBirdLocationEdit(originalBand, updates);
         renderBirdsList();
