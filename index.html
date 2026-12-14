@@ -5370,7 +5370,10 @@ function _registerNewBird(record, quiet) {
   state.birds.push({ BandNumber: record.bandNumber, ColourCombo: record.colourCombo,
     Age: record.age, Sex: record.sex, FirstBanded: record.date });
   var rec = { BandNumber: record.bandNumber, Date: record.date, Location: record.location || '',
-    ColourCombo: record.colourCombo, GPS_Lat: record.gpsLat, GPS_Lng: record.gpsLng };
+    ColourCombo: record.colourCombo, GPS_Lat: record.gpsLat, GPS_Lng: record.gpsLng,
+    WingLength_mm: record.wingLength, Weight_g: record.weight, FatScore: record.fatScore,
+    CaptureMethod: record.captureMethod, BanderInitials: record.banderInitials,
+    ConditionCode: record.conditionCode };
   state.bandingRecs.push(rec);
   _addBandingObs(rec);
   if (record.location) addLocation(record.location);
@@ -5825,6 +5828,10 @@ function openBirdProfile(bandNumber) {
   var banding = (state.bandingRecs || []).filter(function(r) {
     return String(r.BandNumber) === String(bandNumber);
   })[0] || {};
+  function bandingValue(key) {
+    var value = banding[key];
+    return value !== undefined && value !== null && String(value).trim() !== '' ? value : bird[key];
+  }
   var total = observations.length;
   var approved = observations.filter(function(o) { return String(o.Approved || '').toLowerCase() !== 'no'; }).length;
   var wins = observations.filter(function(o) { return String(o.WonInteraction || '').toLowerCase() === 'yes'; }).length;
@@ -5857,12 +5864,12 @@ function openBirdProfile(bandNumber) {
     + field('Capture location', banding.Location || bird.Location)
     + field('Age at banding', bird.Age)
     + field('Sex', bird.Sex)
-    + field('Wing length', bird.WingLength_mm ? bird.WingLength_mm + ' mm' : '')
-    + field('Weight', bird.Weight_g ? bird.Weight_g + ' g' : '')
-    + field('Fat score', bird.FatScore)
-    + field('Capture method', bird.CaptureMethod)
-    + field('Bander', bird.BanderInitials)
-    + field('Condition', bird.ConditionCode)
+    + field('Wing length', bandingValue('WingLength_mm') ? bandingValue('WingLength_mm') + ' mm' : '')
+    + field('Weight', bandingValue('Weight_g') ? bandingValue('Weight_g') + ' g' : '')
+    + field('Fat score', bandingValue('FatScore'))
+    + field('Capture method', bandingValue('CaptureMethod'))
+    + field('Bander', bandingValue('BanderInitials'))
+    + field('Condition', bandingValue('ConditionCode'))
     + '</div>';
 
   content += '<h3 style="font-family:var(--font-display);color:var(--canopy);font-size:1rem;letter-spacing:.08em;text-transform:uppercase;margin:18px 0 8px;">Sightings overview</h3>'
@@ -6439,9 +6446,12 @@ function applyAppData(data, opts) {
   state.observations = data.observations || [];
   // Banding records (location, date, GPS) from the Banding sheet
   state.bandingRecs = (data.banding || []).map(function(r) {
-    return { BandNumber: String(r.BandNumber || '').trim(), Date: r.Date || '',
+    // Preserve the complete Banding-sheet record for individual profiles.
+    return Object.assign({}, r, {
+      BandNumber: String(r.BandNumber || '').trim(), Date: r.Date || '',
       Location: String(r.Location || '').trim(), ColourCombo: String(r.ColourCombo || ''),
-      GPS_Lat: r.GPS_Lat, GPS_Lng: r.GPS_Lng };
+      GPS_Lat: r.GPS_Lat, GPS_Lng: r.GPS_Lng
+    });
   }).filter(function(r) { return r.BandNumber; });
   state.bandingRecs.forEach(_addBandingObs);
   state.filtered = state.observations.slice();
